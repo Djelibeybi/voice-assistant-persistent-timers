@@ -1,0 +1,258 @@
+# =============================================================================
+# ESPHome Timer Display Package - LCD Status Bar
+# =============================================================================
+# This package provides timer display functionality for LCD-based voice
+# assistants. It draws a status bar showing remaining time in words.
+#
+# FEATURES:
+#   - Number-to-words conversion ("Forty-five minutes remaining")
+#   - Progress bar with countdown visualization
+#   - Paused state indicator
+#   - Color-coded backgrounds matching voice assistant phases
+#
+# REQUIRED SUBSTITUTIONS:
+#   display_width: Width of your LCD (e.g., "240" or "320")
+#   display_height: Height of your LCD (e.g., "284" or "240")
+#
+# DEPENDENCIES:
+#   - timer_base.yaml package (timer_state, timer_remaining, timer_duration)
+#   - A display component with id matching your device
+#   - Fonts: font_timer_large, font_status (define in device config)
+#   - voice_assistant_phase global variable
+#
+# USAGE:
+#   Call id(draw_timer_status_bar).execute() from your display page lambdas
+#   when you want to show timer status at the bottom of the screen.
+#
+# =============================================================================
+
+# -----------------------------------------------------------------------------
+# Timer Display Fonts
+# -----------------------------------------------------------------------------
+# These fonts are used for the timer countdown display.
+# Override these in your device config if you need different sizes.
+# -----------------------------------------------------------------------------
+font:
+  # Large font for timer countdown numbers/words
+  - file:
+      type: gfonts
+      family: Figtree
+      weight: 400
+    id: font_timer_large
+    size: 24
+    glyphsets:
+      - GF_Latin_Core
+
+  # Status font for "paused" and other indicators
+  - file:
+      type: gfonts
+      family: Figtree
+      weight: 400
+    id: font_status
+    size: 14
+    glyphsets:
+      - GF_Latin_Core
+
+# -----------------------------------------------------------------------------
+# Timer Progress Bar Colors
+# -----------------------------------------------------------------------------
+color:
+  - id: active_timer_color
+    hex: "26ed3a"  # Green for active timer
+
+  - id: paused_timer_color
+    hex: "3b89e3"  # Blue for paused timer
+
+# -----------------------------------------------------------------------------
+# Timer Status Bar Script
+# -----------------------------------------------------------------------------
+# This script draws the timer status in the bottom portion of the display.
+# Call this from your display page lambdas to show timer information.
+#
+# Layout (example for 240-wide display):
+#   - Line 1: Number in words ("Forty-five")
+#   - Line 2: Unit + status ("minutes remaining")
+#   - Line 3: "(paused)" if applicable
+#
+# The script adapts text color based on voice_assistant_phase:
+#   - Dark phases (idle, muted, error): White text
+#   - Light phases (listening, thinking, replying): Black text
+# -----------------------------------------------------------------------------
+script:
+  - id: draw_timer_status_bar
+    then:
+      - lambda: |
+          // Number to words lookup tables (lowercase)
+          const char* ones[] = {"", "one", "two", "three", "four", "five", "six", "seven",
+                                "eight", "nine", "ten", "eleven", "twelve", "thirteen",
+                                "fourteen", "fifteen", "sixteen", "seventeen", "eighteen", "nineteen"};
+          const char* tens[] = {"", "", "twenty", "thirty", "forty", "fifty",
+                                "sixty", "seventy", "eighty", "ninety"};
+
+          // Helper lambda to convert number to words (0-999)
+          auto num_to_words = [&](int n, char* buf, size_t buf_size) {
+            if (n == 0) {
+              snprintf(buf, buf_size, "zero");
+              return;
+            }
+
+            std::string result;
+
+            if (n >= 100) {
+              int hundreds = n / 100;
+              result += ones[hundreds];
+              result += " hundred";
+              n %= 100;
+              if (n > 0) result += " ";
+            }
+
+            if (n >= 20) {
+              result += tens[n / 10];
+              if (n % 10 != 0) {
+                result += "-";
+                result += ones[n % 10];
+              }
+            } else if (n > 0) {
+              result += ones[n];
+            }
+
+            snprintf(buf, buf_size, "%s", result.c_str());
+          };
+
+          // Get timer state from HA sensor
+          std::string state = id(timer_state).state;
+          int remaining = (int)id(timer_remaining).state;
+          int duration = (int)id(timer_duration).state;
+          int phase = id(voice_assistant_phase);
+
+          // Determine text color based on current phase
+          // Light backgrounds (listening, thinking, replying) need dark text
+          Color text_color = Color::WHITE;
+          if (phase == ${voice_assist_listening_phase_id} ||
+              phase == ${voice_assist_thinking_phase_id} ||
+              phase == ${voice_assist_replying_phase_id}) {
+            text_color = Color::BLACK;
+          }
+
+          // Only draw if timer is active or paused
+          if ((state == "active" || state == "paused") && remaining > 0) {
+            char num_word[32];
+            char unit_text[48];
+
+            if (remaining >= 60) {
+              // Show minutes (round up to include partial minutes until last minute)
+              int mins = (remaining + 59) / 60;  // Round up
+              num_to_words(mins, num_word, sizeof(num_word));
+              snprintf(unit_text, sizeof(unit_text), "minute%s remaining", (mins == 1) ? "" : "s");
+            } else {
+              // Last minute - show seconds
+              num_to_words(remaining, num_word, sizeof(num_word));
+              snprintf(unit_text, sizeof(unit_text), "second%s remaining", (remaining == 1) ? "" : "s");
+            }
+
+            // Get display dimensions
+            auto display = id(lcd_display);
+            int center_x = display->get_width() / 2;
+            int base_y = display->get_height() - 80;  // Start 80px from bottom
+
+            // Draw number on first line (large)
+            display->printf(center_x, base_y, id(font_timer_large), text_color, TextAlign::TOP_CENTER, "%s", num_word);
+
+            // Draw unit text on second line
+            display->printf(center_x, base_y + 28, id(font_timer_large), text_color, TextAlign::TOP_CENTER, "%s", unit_text);
+
+            // Add "PAUSED" indicator if paused
+            if (state == "paused") {
+              display->printf(center_x, base_y + 56, id(font_status), text_color, TextAlign::TOP_CENTER, "(paused)");
+            }
+          }
+
+  # ===========================================================================
+  # Timer Progress Timeline Script
+  # ===========================================================================
+  # Draws a horizontal progress bar showing remaining time.
+  # Use this for displays that have space for a progress indicator.
+  #
+  # Call from your display page lambda:
+  #   id(draw_timer_timeline).execute();
+  # ===========================================================================
+  - id: draw_timer_timeline
+    then:
+      - lambda: |
+          // Get timer state from HA sensor
+          std::string state = id(timer_state).state;
+          int remaining = (int)id(timer_remaining).state;
+          int duration = (int)id(timer_duration).state;
+
+          auto display = id(lcd_display);
+          int display_width = display->get_width();
+          int display_height = display->get_height();
+
+          // Progress bar dimensions
+          int bar_height = 15;
+          int bar_y = display_height - bar_height;
+
+          if (state == "active" && duration > 0 && remaining > 0) {
+            // Active timer - show green progress bar (countdown style, shrinks as time passes)
+            int active_pixels = (display_width * remaining) / duration;
+            if (active_pixels > 0) {
+              display->filled_rectangle(0, bar_y, display_width, bar_height, Color::WHITE);
+              display->filled_rectangle(0, bar_y + 1, active_pixels, bar_height - 2, id(active_timer_color));
+            }
+          } else if (state == "paused" && duration > 0 && remaining > 0) {
+            // Paused timer - show blue progress bar
+            int active_pixels = (display_width * remaining) / duration;
+            if (active_pixels > 0) {
+              display->filled_rectangle(0, bar_y, display_width, bar_height, Color::WHITE);
+              display->filled_rectangle(0, bar_y + 1, active_pixels, bar_height - 2, id(paused_timer_color));
+            }
+          }
+          // No bar shown when timer is idle
+
+  # ===========================================================================
+  # Timer Widget Script (for displays with space for a centered widget)
+  # ===========================================================================
+  # Draws a boxed countdown display in HH:MM or MM:SS format.
+  # Use this for displays that have room for a floating timer widget.
+  # ===========================================================================
+  - id: draw_timer_widget
+    then:
+      - lambda: |
+          std::string state = id(timer_state).state;
+          int remaining = (int)id(timer_remaining).state;
+
+          if (state == "active" || state == "paused") {
+            auto display = id(lcd_display);
+            int center_x = display->get_width() / 2;
+
+            // Draw widget background
+            int widget_width = 160;
+            int widget_height = 50;
+            int widget_x = center_x - widget_width / 2;
+            int widget_y = 40;
+
+            display->filled_rectangle(widget_x, widget_y, widget_width, widget_height, Color::WHITE);
+            display->rectangle(widget_x, widget_y, widget_width, widget_height, Color::BLACK);
+
+            // Calculate time components
+            int hours_left = remaining / 3600;
+            int minutes_left = (remaining - hours_left * 3600) / 60;
+            int seconds_left = remaining - hours_left * 3600 - minutes_left * 60;
+
+            // Format display string
+            char display_hours[3];
+            char display_minutes[3];
+            char display_seconds[3];
+            snprintf(display_hours, 3, "%02d", hours_left);
+            snprintf(display_minutes, 3, "%02d", minutes_left);
+            snprintf(display_seconds, 3, "%02d", seconds_left);
+
+            char display_string[8];
+            if (hours_left > 0) {
+              snprintf(display_string, 8, "%s:%s", display_hours, display_minutes);
+            } else {
+              snprintf(display_string, 8, "%s:%s", display_minutes, display_seconds);
+            }
+
+            display->printf(widget_x + 40, widget_y + 7, id(font_timer_large), Color::BLACK, "%s", display_string);
+          }

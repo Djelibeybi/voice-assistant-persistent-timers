@@ -1,0 +1,52 @@
+# =============================================================================
+# Example configuration.yaml Include Statements
+# =============================================================================
+# Copy these include statements to your configuration.yaml file.
+# Adjust paths if you place files in a different location.
+#
+# IMPORTANT: If you already have these keys defined in your configuration.yaml,
+# you'll need to merge the contents manually or use !include_dir_merge_named
+# for YAML merging.
+# =============================================================================
+
+# Timer entities (one per area/voice assistant)
+timer: !include timer_entities.yaml
+
+# Template sensors for timer state
+template: !include templates.yaml
+
+# Input text helpers for intent scripts
+input_text: !include input_text_helpers.yaml
+
+# Intent scripts for timer voice command routing
+intent_script: !include intent_scripts.yaml
+
+# Note: Cross-device intent scripts should be merged into intent_script above.
+# You can use this pattern in your actual configuration.yaml:
+#
+# intent_script: !include_dir_merge_named intent_scripts/
+#
+# Then place intent_scripts.yaml and cross_device_intent_scripts.yaml
+# in an intent_scripts/ subdirectory.
+
+# =============================================================================
+# Automation Options
+# =============================================================================
+# Option 1: Include the provided automations file
+automation timer: !include automations.yaml
+
+# Option 2: Use automation UI and import automations manually
+# The automations.yaml file can be imported via Settings > Automations > Import
+
+# Option 3: Include from multiple files
+# automation: !include_dir_merge_list automations/
+
+# =============================================================================
+# Custom Sentences Location
+# =============================================================================
+# Custom sentences must be placed in the Home Assistant config directory:
+#   config/custom_sentences/en/
+#
+# Copy the files from this project's custom_sentences/ directory:
+#   - local_timer_overrides.yaml   (for restart timer command)
+#   - cross_device_timers.yaml     (for cross-device commands)

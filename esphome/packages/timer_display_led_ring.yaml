@@ -1,0 +1,330 @@
+# =============================================================================
+# ESPHome Timer Display Package - LED Ring
+# =============================================================================
+# This package provides timer display functionality for LED ring-based voice
+# assistants. It shows timer progress as a proportional LED fill.
+#
+# FEATURES:
+#   - Timer Progress effect: LEDs light proportionally to remaining time
+#   - Color-coded states: Green = active, Blue = paused, Red = alarm
+#   - Integrates with voice assistant phases
+#
+# REQUIRED SUBSTITUTIONS:
+#   led_num: Number of LEDs in ring (e.g., "7", "32")
+#   timer_area: Area ID for HA sensor subscriptions
+#
+# DEPENDENCIES:
+#   - timer_base.yaml package (timer_state, timer_remaining, timer_duration)
+#   - An esp32_rmt_led_strip or similar light component with id: status_ring
+#   - voice_assistant_phase global variable
+#
+# USAGE:
+#   The control_leds script checks timer state and applies the Timer Progress
+#   effect when a timer is active. Call control_leds from your state changes.
+#
+# =============================================================================
+
+# -----------------------------------------------------------------------------
+# LED Ring Colors for Timer States
+# -----------------------------------------------------------------------------
+# These can be overridden in your device config
+# -----------------------------------------------------------------------------
+
+# Default values (can be overridden)
+substitutions:
+  led_timer_active_r: "0.0"
+  led_timer_active_g: "1.0"
+  led_timer_active_b: "0.0"
+  led_timer_paused_r: "0.0"
+  led_timer_paused_g: "0.5"
+  led_timer_paused_b: "1.0"
+  led_timer_finished_r: "1.0"
+  led_timer_finished_g: "0.0"
+  led_timer_finished_b: "0.0"
+
+# -----------------------------------------------------------------------------
+# Timer Progress LED Effect
+# -----------------------------------------------------------------------------
+# This custom effect shows timer progress by lighting LEDs proportionally.
+# When 50% of time remains, 50% of LEDs are lit.
+# Uses HA sensor data (timer_remaining, timer_duration) for calculations.
+# -----------------------------------------------------------------------------
+light:
+  - platform: esp32_rmt_led_strip
+    id: status_ring
+    name: "Status Ring"
+    pin: GPIO48  # Override in device config
+    num_leds: ${led_num}
+    rgb_order: GRB
+    chipset: WS2812
+    rmt_symbols: 192
+    restore_mode: ALWAYS_OFF
+    default_transition_length: 0ms
+    effects:
+      # =========================================================================
+      # Timer Progress Effect
+      # =========================================================================
+      # Lights LEDs proportionally to remaining time
+      # All LEDs lit = full time remaining
+      # No LEDs lit = timer about to finish
+      # =========================================================================
+      - addressable_lambda:
+          name: "Timer Progress"
+          update_interval: 100ms
+          lambda: |-
+            // Get timer state from HA sensors
+            std::string state = id(timer_state).state;
+            float remaining = id(timer_remaining).state;
+            float duration = id(timer_duration).state;
+
+            // Calculate how many LEDs to light
+            int num_leds = it.size();
+            int leds_to_light = 0;
+
+            if ((state == "active" || state == "paused") && duration > 0 && !std::isnan(remaining)) {
+              float progress = remaining / duration;
+              leds_to_light = (int)(progress * num_leds + 0.5f);  // Round to nearest
+              leds_to_light = std::max(0, std::min(num_leds, leds_to_light));
+            }
+
+            // Choose color based on state
+            Color active_color;
+            if (state == "paused") {
+              // Blue for paused
+              active_color = Color(
+                (int)(${led_timer_paused_r} * 255),
+                (int)(${led_timer_paused_g} * 255),
+                (int)(${led_timer_paused_b} * 255)
+              );
+            } else {
+              // Green for active
+              active_color = Color(
+                (int)(${led_timer_active_r} * 255),
+                (int)(${led_timer_active_g} * 255),
+                (int)(${led_timer_active_b} * 255)
+              );
+            }
+
+            // Apply colors
+            for (int i = 0; i < num_leds; i++) {
+              if (i < leds_to_light) {
+                it[i] = active_color;
+              } else {
+                it[i] = Color::BLACK;
+              }
+            }
+
+      # =========================================================================
+      # Timer Finished Effect (Pulsing Red)
+      # =========================================================================
+      - addressable_lambda:
+          name: "Timer Finished"
+          update_interval: 50ms
+          lambda: |-
+            static uint8_t pulse_pos = 0;
+            pulse_pos++;
+
+            // Create pulsing effect
+            float brightness = (sin(pulse_pos * 0.1f) + 1.0f) / 2.0f;
+            brightness = brightness * 0.7f + 0.3f;  // Range 0.3 to 1.0
+
+            Color alarm_color = Color(
+              (int)(${led_timer_finished_r} * 255 * brightness),
+              (int)(${led_timer_finished_g} * 255 * brightness),
+              (int)(${led_timer_finished_b} * 255 * brightness)
+            );
+
+            it.all() = alarm_color;
+
+      # =========================================================================
+      # Standard Effects
+      # =========================================================================
+      - addressable_scan:
+          name: "Scan"
+          move_interval: 50ms
+          scan_width: 2
+
+      - pulse:
+          name: "Pulse Slow"
+          transition_length: 1s
+          update_interval: 1s
+          min_brightness: 20%
+          max_brightness: 100%
+
+      - pulse:
+          name: "Pulse Fast"
+          transition_length: 250ms
+          update_interval: 250ms
+          min_brightness: 20%
+          max_brightness: 100%
+
+      - addressable_color_wipe:
+          name: "Wipe"
+          colors:
+            - red: 0%
+              green: 0%
+              blue: 100%
+              num_leds: 1
+            - red: 0%
+              green: 0%
+              blue: 0%
+              num_leds: 1
+          add_led_interval: 100ms
+          reverse: false
+
+# -----------------------------------------------------------------------------
+# LED Control Script
+# -----------------------------------------------------------------------------
+# This script determines which LED effect to show based on system state.
+# Priority order: init → BLE → no_wifi → no_ha → timer_finished → timer → VA_phase → idle
+# -----------------------------------------------------------------------------
+script:
+  - id: control_leds
+    mode: single
+    then:
+      - lambda: |-
+          const bool wifi_connected = id(wifi_id).is_connected();
+          const bool api_connected = id(api_id).is_connected();
+          const int phase = id(voice_assistant_phase);
+
+          // Get timer state from HA sensor
+          std::string timer_state_str = id(timer_state).state;
+          bool timer_running = (timer_state_str == "active" || timer_state_str == "paused");
+          bool timer_ringing_now = id(timer_ringing).state;
+
+          // ------- Priority-based LED control -------
+
+          // 1. Initializing
+          if (id(init_in_progress)) {
+            id(led_set_effect).execute("Pulse Slow", 1.0f, 0.0f, 1.0f);
+            return;
+          }
+
+          // 2. No WiFi
+          if (!wifi_connected) {
+            id(led_set_effect).execute("Pulse Fast", 1.0f, 0.0f, 0.0f);
+            return;
+          }
+
+          // 3. No Home Assistant connection
+          if (!api_connected) {
+            id(led_set_effect).execute("Pulse Fast", 1.0f, 0.2f, 0.0f);
+            return;
+          }
+
+          // 4. Timer finished (alarm ringing)
+          if (timer_ringing_now) {
+            id(led_set_effect).execute("Timer Finished", 1.0f, 0.0f, 0.0f);
+            return;
+          }
+
+          // 5. Timer running - show progress
+          if (timer_running) {
+            if (timer_state_str == "paused") {
+              id(led_set_effect).execute("Timer Progress", 0.0f, 0.5f, 1.0f);
+            } else {
+              id(led_set_effect).execute("Timer Progress", 0.0f, 1.0f, 0.0f);
+            }
+            return;
+          }
+
+          // 6. Voice assistant phase-based
+          switch (phase) {
+            case ${voice_assist_listening_phase_id}:
+              id(led_set_effect).execute("Scan", 0.0f, 1.0f, 1.0f);
+              break;
+            case ${voice_assist_thinking_phase_id}:
+              id(led_set_effect).execute("Scan", 0.0f, 1.0f, 1.0f);
+              break;
+            case ${voice_assist_replying_phase_id}:
+              id(led_set_effect).execute("Scan", 0.0f, 1.0f, 1.0f);
+              break;
+            case ${voice_assist_error_phase_id}:
+              id(led_set_effect).execute("solid", 1.0f, 0.0f, 0.0f);
+              break;
+            case ${voice_assist_muted_phase_id}:
+              id(led_set_effect).execute("solid", 0.0f, 0.0f, 1.0f);
+              break;
+            default:
+              // Idle: dim white or off
+              id(led_set_effect).execute("solid", 0.1f, 0.1f, 0.1f);
+              break;
+          }
+
+  # =========================================================================
+  # LED Effect Dispatcher
+  # =========================================================================
+  # Helper script that applies effects with specified colors.
+  # =========================================================================
+  - id: led_set_effect
+    mode: restart
+    parameters:
+      effect: std::string
+      r: float
+      g: float
+      b: float
+    then:
+      - lambda: |-
+          id(led_ring_color_r) = r;
+          id(led_ring_color_g) = g;
+          id(led_ring_color_b) = b;
+      - if:
+          condition:
+            lambda: 'return effect == "off";'
+          then:
+            - light.turn_off: status_ring
+          else:
+            - if:
+                condition:
+                  lambda: 'return effect == "solid";'
+                then:
+                  - light.turn_on:
+                      id: status_ring
+                      brightness: !lambda "return id(led_ring_brightness).state;"
+                      red: !lambda "return id(led_ring_color_r);"
+                      green: !lambda "return id(led_ring_color_g);"
+                      blue: !lambda "return id(led_ring_color_b);"
+                else:
+                  - light.turn_on:
+                      id: status_ring
+                      brightness: !lambda "return id(led_ring_brightness).state;"
+                      red: !lambda "return id(led_ring_color_r);"
+                      green: !lambda "return id(led_ring_color_g);"
+                      blue: !lambda "return id(led_ring_color_b);"
+                      effect: !lambda "return effect;"
+
+# -----------------------------------------------------------------------------
+# LED Ring Globals
+# -----------------------------------------------------------------------------
+globals:
+  - id: led_ring_color_r
+    type: float
+    restore_value: yes
+    initial_value: "1.0"
+  - id: led_ring_color_g
+    type: float
+    restore_value: yes
+    initial_value: "0.0"
+  - id: led_ring_color_b
+    type: float
+    restore_value: yes
+    initial_value: "1.0"
+
+# -----------------------------------------------------------------------------
+# LED Ring Brightness Control
+# -----------------------------------------------------------------------------
+number:
+  - platform: template
+    id: led_ring_brightness
+    name: "LED Ring Brightness"
+    icon: mdi:brightness-6
+    entity_category: config
+    min_value: 0.1
+    max_value: 1.0
+    step: 0.1
+    initial_value: 0.5
+    optimistic: true
+    restore_value: true
+    on_value:
+      then:
+        - script.execute: control_leds

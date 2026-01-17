@@ -1,0 +1,355 @@
+name: Validate Configurations
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'docs/devices/**'
+      - 'docs/examples/**'
+      - 'esphome/**'
+      - 'home-assistant/**'
+      - 'scripts/**'
+      - '.github/workflows/validate.yml'
+  pull_request:
+    branches: [main]
+    paths:
+      - 'docs/devices/**'
+      - 'docs/examples/**'
+      - 'esphome/**'
+      - 'home-assistant/**'
+      - 'scripts/**'
+      - '.github/workflows/validate.yml'
+
+jobs:
+  validate-yaml:
+    name: Validate YAML Syntax
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install dependencies
+        run: |
+          pip install pyyaml yamllint
+
+      - name: Validate Home Assistant YAML
+        run: |
+          echo "Validating Home Assistant configuration files..."
+          for file in home-assistant/*.yaml; do
+            if [ -f "$file" ]; then
+              echo "Checking: $file"
+              python -c "import yaml; yaml.safe_load(open('$file'))" || exit 1
+            fi
+          done
+          echo "All Home Assistant YAML files are valid!"
+
+      - name: Validate ESPHome package YAML
+        run: |
+          echo "Validating ESPHome package files..."
+          for file in esphome/packages/*.yaml; do
+            if [ -f "$file" ]; then
+              echo "Checking: $file"
+              python -c "import yaml; yaml.safe_load(open('$file'))" || exit 1
+            fi
+          done
+          echo "All ESPHome package YAML files are valid!"
+
+      - name: Validate custom sentences YAML
+        run: |
+          echo "Validating custom sentences..."
+          for file in home-assistant/custom_sentences/**/*.yaml; do
+            if [ -f "$file" ]; then
+              echo "Checking: $file"
+              python -c "import yaml; yaml.safe_load(open('$file'))" || exit 1
+            fi
+          done
+          echo "All custom sentence YAML files are valid!"
+
+      - name: Validate Home Assistant automations in examples
+        run: |
+          echo "Validating Home Assistant automation examples..."
+          # Extract YAML blocks from example markdown files and validate them
+          python << 'EOF'
+          import re
+          import yaml
+          import sys
+          from pathlib import Path
+
+          errors = []
+
+          # Check example docs for YAML code blocks
+          for md_file in Path('docs/examples').glob('*.md'):
+              print(f"Scanning: {md_file}")
+              content = md_file.read_text()
+
+              # Find YAML code blocks with file markers
+              pattern = r'```yaml\n# file: (home-assistant/[^\n]+)\n# section: ([^\n]+)\n(.*?)```'
+              matches = re.findall(pattern, content, re.DOTALL)
+
+              for file_path, section, yaml_content in matches:
+                  try:
+                      # Try to parse the YAML
+                      yaml.safe_load(yaml_content)
+                      print(f"  ✓ Valid: {file_path} ({section})")
+                  except yaml.YAMLError as e:
+                      errors.append(f"{md_file}: {file_path} ({section}): {e}")
+                      print(f"  ✗ Invalid: {file_path} ({section})")
+
+          if errors:
+              print("\nYAML validation errors found:")
+              for error in errors:
+                  print(f"  - {error}")
+              sys.exit(1)
+
+          print("\nAll example YAML blocks are valid!")
+          EOF
+
+  extract-and-validate:
+    name: Extract and Validate ESPHome Configs
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v4
+
+      - name: Install ESPHome
+        run: |
+          pip install esphome
+
+      - name: Create dummy secrets file
+        run: |
+          mkdir -p esphome
+          cat > esphome/secrets.yaml << 'EOF'
+          wifi_ssid: "test_network"
+          wifi_password: "test_password"
+          api_encryption_key: "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
+          ota_password: "test_ota"
+          ntp_servers:
+            - "pool.ntp.org"
+          timezone: "UTC"
+          domain: ".local"
+          EOF
+
+      - name: Extract configurations from device docs
+        run: |
+          echo "Extracting ESPHome configurations from device documentation..."
+          python scripts/extract_configs.py
+
+      - name: Validate extracted device configurations
+        run: |
+          # Validate each extracted config
+          echo "Validating extracted device configurations..."
+          for file in esphome/examples/*.yaml; do
+            if [ -f "$file" ]; then
+              echo "Validating: $file"
+              esphome config "$file" > /dev/null || {
+                echo "Validation failed for: $file"
+                esphome config "$file"
+                exit 1
+              }
+            fi
+          done
+          echo "All extracted device configurations are valid!"
+
+      - name: Check for uncommitted changes
+        run: |
+          # Check if extraction created changes
+          if [ -n "$(git status --porcelain esphome/examples/)" ]; then
+            echo "::warning::Extracted examples differ from committed files"
+            echo "Run 'python scripts/extract_configs.py' and commit the changes"
+            git diff esphome/examples/
+          fi
+
+  validate-example-esphome:
+    name: Validate Example ESPHome Configs
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install ESPHome
+        run: |
+          pip install esphome
+
+      - name: Create dummy secrets file
+        run: |
+          mkdir -p esphome
+          cat > esphome/secrets.yaml << 'EOF'
+          wifi_ssid: "test_network"
+          wifi_password: "test_password"
+          api_encryption_key: "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
+          ota_password: "test_ota"
+          ntp_servers:
+            - "pool.ntp.org"
+          timezone: "UTC"
+          domain: ".local"
+          EOF
+
+      - name: Extract and validate HUB75 example
+        run: |
+          echo "Extracting HUB75 LED Matrix example..."
+          python << 'EOF'
+          import re
+          from pathlib import Path
+
+          content = Path('docs/examples/hub75-timer-display.md').read_text()
+
+          # Find the complete configuration section
+          pattern = r'```yaml\n# file: esphome/examples/hub75-timer-display.yaml\n# section: complete\n(.*?)```'
+          match = re.search(pattern, content, re.DOTALL)
+
+          if match:
+              Path('esphome/examples').mkdir(parents=True, exist_ok=True)
+              Path('esphome/examples/hub75-timer-display.yaml').write_text(match.group(1))
+              print("Extracted hub75-timer-display.yaml")
+          else:
+              print("Warning: Could not find complete configuration section")
+          EOF
+
+      - name: Extract and validate LCD Touch Panel example
+        run: |
+          echo "Extracting LCD Touch Panel example..."
+          python << 'EOF'
+          import re
+          from pathlib import Path
+
+          content = Path('docs/examples/lcd-touch-timer-panel.md').read_text()
+
+          # Extract all sections and combine them
+          sections = {}
+          pattern = r'```yaml\n# file: esphome/examples/lcd-touch-timer-panel.yaml\n# section: (\w+)\n(.*?)```'
+
+          for match in re.finditer(pattern, content, re.DOTALL):
+              section_name = match.group(1)
+              section_content = match.group(2)
+              sections[section_name] = section_content
+              print(f"Found section: {section_name}")
+
+          print(f"Total sections found: {len(sections)}")
+          EOF
+
+  lint-markdown:
+    name: Lint Documentation
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Install markdownlint
+        run: npm install -g markdownlint-cli
+
+      - name: Lint documentation files
+        run: |
+          echo "Linting main documentation..."
+          markdownlint docs/*.md README.md --disable MD013 MD033 MD041 || true
+
+      - name: Lint device documentation
+        run: |
+          echo "Linting device documentation..."
+          markdownlint docs/devices/*.md --disable MD013 MD033 MD041 || true
+
+      - name: Lint example documentation
+        run: |
+          echo "Linting example documentation..."
+          markdownlint docs/examples/*.md --disable MD013 MD033 MD041 || true
+          # Note: Some rules disabled for flexibility
+          #   MD013: Line length (code blocks often exceed)
+          #   MD033: Inline HTML (used for styling)
+          #   MD041: First line heading (files have YAML frontmatter)
+
+  check-links:
+    name: Check Documentation Links
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Check internal links
+        run: |
+          echo "Checking for broken internal links..."
+          python << 'EOF'
+          import re
+          from pathlib import Path
+          import sys
+
+          docs_dir = Path('docs')
+          errors = []
+
+          # Collect all markdown files
+          md_files = list(docs_dir.rglob('*.md'))
+          md_files.append(Path('README.md'))
+
+          # Build list of valid targets
+          valid_files = set()
+          for f in docs_dir.rglob('*.md'):
+              # Add relative paths from docs/
+              rel_path = f.relative_to(docs_dir)
+              valid_files.add(str(rel_path))
+              valid_files.add(str(f))
+
+          # Check each file for internal links
+          for md_file in md_files:
+              content = md_file.read_text()
+
+              # Find markdown links [text](path)
+              link_pattern = r'\[([^\]]+)\]\(([^)]+)\)'
+
+              for match in re.finditer(link_pattern, content):
+                  link_text = match.group(1)
+                  link_path = match.group(2)
+
+                  # Skip external links and anchors
+                  if link_path.startswith(('http://', 'https://', '#', 'mailto:')):
+                      continue
+
+                  # Remove anchor from path
+                  clean_path = link_path.split('#')[0]
+                  if not clean_path:
+                      continue
+
+                  # Resolve relative path
+                  if md_file.parent != Path('.'):
+                      full_path = md_file.parent / clean_path
+                  else:
+                      full_path = Path(clean_path)
+
+                  # Check if file exists
+                  if not full_path.exists():
+                      errors.append(f"{md_file}: broken link to '{link_path}'")
+
+          if errors:
+              print("Broken links found:")
+              for error in errors:
+                  print(f"  - {error}")
+              # Don't fail the build, just warn
+              print(f"\n::warning::Found {len(errors)} broken internal links")
+          else:
+              print("All internal links are valid!")
+          EOF

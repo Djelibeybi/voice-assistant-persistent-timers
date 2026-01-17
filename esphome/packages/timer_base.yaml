@@ -1,0 +1,212 @@
+# =============================================================================
+# ESPHome Persistent Timer Base Package
+# =============================================================================
+# This package provides the core timer functionality for voice assistants
+# that use Home Assistant timer entities for persistent timer state.
+#
+# REQUIRED SUBSTITUTIONS:
+#   timer_area: The area ID matching your HA timer (e.g., "kitchen", "bedroom")
+#
+# OPTIONAL SUBSTITUTIONS (with defaults):
+#   voice_assist_timer_finished_phase_id: "20"
+#   timer_alarm_timeout: "15min"
+#
+# DEPENDENCIES:
+#   - A media_player component with id: speaker_media_player
+#   - A draw_display script (provided by your device config)
+#   - A set_idle_or_mute_phase script (provided by your device config)
+#   - A timer_finished_sound media file (or override timer_ringing on_turn_on)
+#
+# HOME ASSISTANT REQUIREMENTS:
+#   - timer.${timer_area} entity
+#   - sensor.${timer_area}_timer_remaining_seconds template sensor
+#   - Timer finished automation calling esphome.<device_name>_timer_finished
+#
+# =============================================================================
+
+# -----------------------------------------------------------------------------
+# Default Substitutions
+# -----------------------------------------------------------------------------
+substitutions:
+  # The area this device belongs to (must match HA timer entity name)
+  # Override this in your device config: timer_area: "kitchen"
+  timer_area: "MUST_SET_TIMER_AREA"
+
+  # Voice assistant phase ID for timer finished state
+  voice_assist_timer_finished_phase_id: "20"
+
+  # How long the alarm rings before auto-shutoff
+  timer_alarm_timeout: "15min"
+
+# -----------------------------------------------------------------------------
+# API Services - Called by Home Assistant Timer Automations
+# -----------------------------------------------------------------------------
+api:
+  services:
+    # Called when HA timer finishes - triggers alarm on this device
+    - service: timer_finished
+      then:
+        - logger.log: "Timer finished! Playing alarm..."
+        - switch.turn_on: timer_ringing
+
+    # Called when HA timer starts (optional - for faster display update)
+    - service: timer_started
+      variables:
+        duration: int
+      then:
+        - logger.log:
+            format: "Timer started with duration: %d seconds"
+            args: ["duration"]
+        - script.execute: draw_display
+
+    # Called when HA timer is cancelled
+    - service: timer_cancelled
+      then:
+        - logger.log: "Timer cancelled"
+        - switch.turn_off: timer_ringing
+        - script.execute: draw_display
+
+    # Stop the alarm (can be called from HA dashboard or automations)
+    - service: stop_alarm
+      then:
+        - switch.turn_off: timer_ringing
+
+# -----------------------------------------------------------------------------
+# Timer State Sensors from Home Assistant
+# -----------------------------------------------------------------------------
+# These sensors import timer state from the HA template sensor.
+# The template sensor calculates remaining seconds, progress, etc.
+# -----------------------------------------------------------------------------
+sensor:
+  - platform: homeassistant
+    id: timer_remaining
+    name: "Timer remaining"
+    entity_id: sensor.${timer_area}_timer_remaining_seconds
+    unit_of_measurement: "s"
+    device_class: "duration"
+    on_value:
+      then:
+        - script.execute: draw_display
+
+  - platform: homeassistant
+    id: timer_duration
+    name: "Timer duration"
+    entity_id: sensor.${timer_area}_timer_remaining_seconds
+    attribute: duration_seconds
+    unit_of_measurement: "s"
+    device_class: "duration"
+
+  - platform: homeassistant
+    id: timer_progress
+    entity_id: sensor.${timer_area}_timer_remaining_seconds
+    attribute: progress_percent
+    internal: true
+
+text_sensor:
+  # Timer state from Home Assistant (idle, active, paused)
+  - platform: homeassistant
+    id: timer_state
+    entity_id: sensor.${timer_area}_timer_remaining_seconds
+    attribute: timer_state
+    internal: true
+    on_value:
+      then:
+        - script.execute: draw_display
+
+# -----------------------------------------------------------------------------
+# Timer Ringing Switch
+# -----------------------------------------------------------------------------
+# This switch controls the alarm state. When turned on, it plays the
+# timer finished sound on repeat. When turned off (or after timeout),
+# the alarm stops and the display returns to normal.
+# -----------------------------------------------------------------------------
+switch:
+  - platform: template
+    id: timer_ringing
+    name: "Timer Ringing"
+    icon: "mdi:bell-ring-outline"
+    optimistic: true
+    restore_mode: ALWAYS_OFF
+    on_turn_off:
+      - lambda: |-
+          id(speaker_media_player)
+            ->make_call()
+            .set_command(media_player::MediaPlayerCommand::MEDIA_PLAYER_COMMAND_REPEAT_OFF)
+            .set_announcement(true)
+            .perform();
+          id(speaker_media_player)->set_playlist_delay_ms(speaker::AudioPipelineType::ANNOUNCEMENT, 0);
+      - media_player.stop:
+          announcement: true
+      - script.execute: set_idle_or_mute_phase
+      - script.execute: draw_display
+    on_turn_on:
+      - lambda: id(voice_assistant_phase) = ${voice_assist_timer_finished_phase_id};
+      - script.execute: draw_display
+      - lambda: |-
+          id(speaker_media_player)
+            ->make_call()
+            .set_command(media_player::MediaPlayerCommand::MEDIA_PLAYER_COMMAND_REPEAT_ONE)
+            .set_announcement(true)
+            .perform();
+          id(speaker_media_player)->set_playlist_delay_ms(speaker::AudioPipelineType::ANNOUNCEMENT, 1000);
+      - media_player.speaker.play_on_device_media_file:
+          media_file: timer_finished_sound
+          announcement: true
+      # Auto-shutoff after timeout
+      - delay: ${timer_alarm_timeout}
+      - switch.turn_off: timer_ringing
+
+# -----------------------------------------------------------------------------
+# Timer Sync Intervals
+# -----------------------------------------------------------------------------
+# Periodic checks ensure the display stays in sync with timer state.
+# The 30s interval catches cases where the display reverted to idle.
+# The 1s interval provides fast updates in the final minute.
+# -----------------------------------------------------------------------------
+interval:
+  # 30-second sync check
+  - interval: 30s
+    then:
+      - lambda: |-
+          // Only check when in idle or muted phase
+          if (id(voice_assistant_phase) == ${voice_assist_idle_phase_id} ||
+              id(voice_assistant_phase) == ${voice_assist_muted_phase_id}) {
+            // Check if HA timer is active or paused
+            std::string state = id(timer_state).state;
+            if (state == "active" || state == "paused") {
+              ESP_LOGD("timer_sync", "Timer is %s but display is idle - triggering redraw", state.c_str());
+              id(draw_display).execute();
+            }
+          }
+
+  # 1-second fast update for final minute
+  - interval: 1s
+    then:
+      - lambda: |-
+          std::string state = id(timer_state).state;
+          float remaining = id(timer_remaining).state;
+          // Update display more frequently in last minute
+          if ((state == "active" || state == "paused") && !std::isnan(remaining) && remaining <= 60) {
+            id(draw_display).execute();
+          }
+
+# -----------------------------------------------------------------------------
+# Voice Assistant Timer Event Stubs
+# -----------------------------------------------------------------------------
+# These minimal handlers tell Home Assistant this device "supports" timers.
+# The actual timer logic is handled by HA timer entities + intent scripts.
+# Without these stubs, HA responds "timers are not supported on this device"
+# -----------------------------------------------------------------------------
+voice_assistant:
+  on_timer_started:
+    - logger.log:
+        format: "Timer started (handled by HA): %s"
+        args: ["timer.id.c_str()"]
+  on_timer_finished:
+    - logger.log: "Timer finished event received (handled by HA automation)"
+  on_timer_cancelled:
+    - logger.log: "Timer cancelled (handled by HA)"
+  on_timer_updated:
+    - logger.log: "Timer updated (handled by HA)"
+  on_timer_tick:
+    - lambda: return;  # No-op, display updates via HA sensor

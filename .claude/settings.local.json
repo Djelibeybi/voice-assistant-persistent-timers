@@ -1,0 +1,13 @@
+{
+  "permissions": {
+    "allow": [
+      "mcp__sequential-thinking__sequentialthinking",
+      "Bash(chmod:*)",
+      "Bash(ls:*)",
+      "Bash(./scripts/validate_configs.sh:*)",
+      "Bash(esphome config:*)",
+      "Bash(python3:*)"
+    ]
+  },
+  "outputStyle": "Explanatory"
+}

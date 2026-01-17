@@ -1,0 +1,161 @@
+name: Deploy Documentation
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "docs/**"
+      - "zensical.toml"
+      - ".github/workflows/docs.yml"
+  workflow_dispatch:
+
+# Sets permissions of the GITHUB_TOKEN to allow deployment to GitHub Pages
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+# Allow only one concurrent deployment
+concurrency:
+  group: "pages"
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Build Documentation
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v4
+
+      - name: Install documentation tools
+        run: |
+          # Try to install Zensical using uv
+          echo "Attempting to install Zensical..."
+          if uv tool install zensical 2>/dev/null; then
+            echo "✓ Zensical installed successfully"
+          else
+            echo "Zensical not available, installing MkDocs as fallback..."
+            pip install mkdocs mkdocs-material pymdown-extensions
+          fi
+
+      - name: Build documentation
+        run: |
+          # Try zensical first, fall back to mkdocs
+          if command -v zensical &> /dev/null; then
+            echo "Building with Zensical..."
+            zensical build
+          else
+            echo "Using MkDocs fallback..."
+            # Create minimal mkdocs config
+            cat > mkdocs.yml << 'EOF'
+          site_name: Voice Assistant Persistent Timers
+          site_url: https://djelibeybi.github.io/voice-assistant-persistent-timers
+          repo_url: https://github.com/Djelibeybi/voice-assistant-persistent-timers
+          repo_name: Djelibeybi/voice-assistant-persistent-timers
+          docs_dir: docs
+          site_dir: _site
+
+          theme:
+            name: material
+            palette:
+              - scheme: default
+                primary: blue
+                toggle:
+                  icon: material/brightness-7
+                  name: Switch to dark mode
+              - scheme: slate
+                primary: blue
+                toggle:
+                  icon: material/brightness-4
+                  name: Switch to light mode
+            features:
+              - navigation.instant
+              - navigation.sections
+              - navigation.expand
+              - navigation.top
+              - content.code.copy
+              - content.code.annotate
+              - search.highlight
+              - search.share
+
+          nav:
+            - Home: index.md
+            - Getting Started:
+              - Architecture: architecture.md
+              - Prerequisites: prerequisites.md
+              - Installation: installation.md
+              - Configuration: configuration.md
+            - Advanced:
+              - Cross-Device Control: cross-device-control.md
+              - Troubleshooting: troubleshooting.md
+              - Contributing: contributing.md
+            - Device Guides:
+              - Espressif ESP32-S3-BOX-3: devices/espressif-esp32-s3-box-3.md
+              - Waveshare ESP32-S3-AUDIO-Board: devices/waveshare-esp32-s3-audio-board.md
+              - Waveshare Touch-LCD 1.83": devices/waveshare-esp32-s3-touch-lcd-183.md
+            - Examples:
+              - Home Assistant Dashboard: examples/home-assistant-dashboard.md
+              - WLED Timer Progress: examples/wled-timer-progress.md
+              - HUB75 LED Matrix Display: examples/hub75-timer-display.md
+              - LCD Touch Panel: examples/lcd-touch-timer-panel.md
+
+          markdown_extensions:
+            - pymdownx.highlight:
+                anchor_linenums: true
+                line_spans: __span
+                pygments_lang_class: true
+            - pymdownx.inlinehilite
+            - pymdownx.snippets
+            - pymdownx.superfences:
+                custom_fences:
+                  - name: mermaid
+                    class: mermaid
+                    format: !!python/name:pymdownx.superfences.fence_code_format
+            - pymdownx.tabbed:
+                alternate_style: true
+            - admonition
+            - pymdownx.details
+            - tables
+            - attr_list
+            - md_in_html
+            - toc:
+                permalink: true
+
+          extra:
+            social:
+              - icon: fontawesome/brands/github
+                link: https://github.com/Djelibeybi/voice-assistant-persistent-timers
+
+          plugins:
+            - search
+          EOF
+            mkdocs build
+          fi
+
+      - name: Upload artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: _site
+
+  deploy:
+    name: Deploy to GitHub Pages
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+
+    steps:
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4
